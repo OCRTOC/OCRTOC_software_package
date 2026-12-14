@@ -1,0 +1,61 @@
+#### Headless demo image for the OCRTOC 2024 MuJoCo software package.
+####
+#### Same base and Python pins as the upstream docker/Dockerfile (CUDA 12.0 devel, Ubuntu
+#### 22.04, MuJoCo 3.1.3, Gymnasium 0.29.1, kinpy 0.4.2), plus EGL/OSMesa libraries for
+#### offscreen rendering, PyYAML, and the replication demo in /opt/ocrtoc/docker/demo.
+#### The simulation materials (scenes, models, targets; ~1.4 GB zip on Google Drive) are not
+#### baked in: fetch them once and mount them at run time.
+####
+#### Build (from the repository root):
+####   bash docker/fetch_materials.sh <data>
+####   docker build -f docker/Dockerfile.demo -t osrr/ocrtoc__ocrtoc_software_package:demo .
+####
+#### Run (GPU, EGL rendering; the image sets NVIDIA_DRIVER_CAPABILITIES=graphics,...):
+####   docker run --rm --gpus all \
+####     -v <data>/ocrtoc_materials_mujoco:/opt/ocrtoc/ocrtoc_materials_mujoco:ro \
+####     osrr/ocrtoc__ocrtoc_software_package:demo
+#### Run (CPU only, OSMesa software rendering; tested, ~15 min with --cpus=3):
+####   docker run --rm -e NVIDIA_VISIBLE_DEVICES=void -e MUJOCO_GL=osmesa \
+####     -v <data>/ocrtoc_materials_mujoco:/opt/ocrtoc/ocrtoc_materials_mujoco:ro \
+####     osrr/ocrtoc__ocrtoc_software_package:demo
+####
+#### The demo copies ocrtoc_gym to a temporary directory, installs a scripted agent as
+#### MyAgent and runs the official run.py evaluation (render off) twice: an idle agent
+#### (baseline score) and a scripted pick-and-place agent. It prints
+#### "[demo] RESULT: PASS|FAIL". Options: -e DEMO_TASK=1_1_1 -e DEMO_OUT=<dir> (keep logs),
+#### -e DEMO_TIMEOUT=1800 (seconds). Physics is CPU-only (MuJoCo); the GPU only speeds up
+#### the camera rendering done at every step.
+FROM nvidia/cuda:12.0.0-devel-ubuntu22.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    NVIDIA_DRIVER_CAPABILITIES=graphics,utility,compute \
+    MUJOCO_GL=egl \
+    PYTHONUNBUFFERED=1 \
+    MPLCONFIGDIR=/tmp/matplotlib
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential python3-dev python3-pip python3-tk \
+        libglvnd0 libgl1 libglx0 libegl1 libxext6 libx11-6 \
+        libosmesa6 libgl1-mesa-dri \
+    && rm -rf /var/lib/apt/lists/*
+
+# Pins from the upstream docker/Dockerfile (+ PyYAML, which run.py imports). kinpy pulls
+# "transformations", which compiles from source (needs build-essential + python3-dev).
+RUN pip3 install --no-cache-dir numpy==1.26.4 transforms3d==0.4.1 mujoco==3.1.3 \
+        scipy==1.12.0 gymnasium==0.29.1 joblib==1.3.2 matplotlib==3.9.0 kinpy==0.4.2 \
+        PyYAML==6.0.1
+
+# NVIDIA EGL vendor file, so libglvnd finds the driver's EGL library under --gpus all.
+RUN mkdir -p /usr/share/glvnd/egl_vendor.d \
+    && printf '{"file_format_version":"1.0.0","ICD":{"library_path":"libEGL_nvidia.so.0"}}\n' \
+        > /usr/share/glvnd/egl_vendor.d/10_nvidia.json
+
+COPY ocrtoc_gym /opt/ocrtoc/ocrtoc_gym
+COPY docker/demo /opt/ocrtoc/docker/demo
+RUN chmod 0755 /opt/ocrtoc/docker/demo/run_demo.sh \
+    && useradd -m -u 1000 ocrtoc
+
+WORKDIR /opt/ocrtoc
+USER ocrtoc
+CMD ["/opt/ocrtoc/docker/demo/run_demo.sh"]
